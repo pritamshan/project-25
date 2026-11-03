@@ -61,3 +61,48 @@ async def query_model(client: httpx.AsyncClient, model: str, prompt: str) -> Rep
         return Reply(error="the request timed out", retryable=True)
     except httpx.HTTPError as exc:
         return Reply(error=f"network error: {exc}", retryable=True)
+
+    if response.status_code != 200:
+        return _http_error(response)
+
+    try:
+        data = response.json()
+        if "error" in data:
+            return Reply(error=f"provider error: {data['error']}"[:300], retryable=True)
+        choice = data["choices"][0]
+        content = choice["message"].get("content") or ""
+        tokens = data.get("usage") or {}
+        reply = Reply(
+            content=content,
+            prompt_tokens=tokens.get("prompt_tokens"),
+            completion_tokens=tokens.get("completion_tokens"),
+            cost=tokens.get("cost"),
+        )
+        if choice.get("finish_reason") == "error" or choice.get("error"):
+            reply.error = f"provider error: {choice.get('error')}"[:300]
+        elif choice.get("finish_reason") == "length":
+            reply.error = "the reply was cut off at the model's output limit"
+        elif not content.strip():
+            reply.error = "the reply was empty"
+        reply.retryable = reply.error is not None
+        return reply
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return Reply(error="unreadable response from the provider", retryable=True)
+
+
+def _http_error(response: httpx.Response) -> Reply:
+    status = response.status_code
+    detail = response.text[:300]
+    daily_limit = status == 429 and "per-day" in detail
+    retry_after = 0.0
+    if status == 429:
+        try:
+            retry_after = float(response.headers.get("retry-after", 20))
+        except ValueError:
+            retry_after = 20.0
+    return Reply(
+        error=f"HTTP {status}: {detail}",
+        # Bad key, no credit, bad request and the daily limit will not fix themselves.
+        retryable=(status in (408, 429) or status >= 500) and not daily_limit,
+        retry_after=min(retry_after, 60.0),
+    )
