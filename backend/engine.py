@@ -63,3 +63,54 @@ def deal_cards(seed: int, count: int) -> list[dict]:
             for p, name in enumerate(card):
                 used[p][name] -= 1
         return False
+
+    if not search(0):
+        raise ValueError(f"seed {seed} cannot deal {count} spread-out cards")
+    return [deck[i] for i in hand]
+
+
+def pair_round(
+    entrants: list[tuple[str, str]], seed: int, round_number: int
+) -> tuple[list[tuple[str, str]], str | None]:
+    """Pair the survivors of a round.
+
+    Args:
+        entrants: (agent id, reasoning mode) in a stable order
+        seed: the run's seed
+        round_number: 1, 2, 3...
+
+    Returns:
+        (matches as pairs of agent ids, the agent with a bye or None)
+    """
+    rng = random.Random(f"pair:{seed}:{round_number}")
+    pool = list(entrants)
+    rng.shuffle(pool)
+
+    bye = None
+    if len(pool) % 2:
+        # Random, except that a mode holding a majority gives one up so it need not meet itself.
+        common, size = Counter(mode for _, mode in pool).most_common(1)[0]
+        sitting_out = next(e for e in pool if size <= len(pool) // 2 or e[1] == common)
+        pool.remove(sitting_out)
+        bye = sitting_out[0]
+
+    matches = []
+    while pool:
+        # Take the most crowded mode first; that keeps same-mode pairs to the unavoidable ones.
+        counts = Counter(mode for _, mode in pool)
+        first = max(pool, key=lambda e: counts[e[1]])
+        pool.remove(first)
+        others = [e for e in pool if e[1] != first[1]] or pool
+        second = max(others, key=lambda e: counts[e[1]])
+        pool.remove(second)
+        matches.append((first[0], second[0]))
+    return matches, bye
+
+
+def blind_mapping(
+    first_id: str, second_id: str, seed: int, round_number: int, match_number: int
+) -> dict[str, str]:
+    """Which competitor the judge sees as A and which as B."""
+    pair = [first_id, second_id]
+    random.Random(f"blind:{seed}:{round_number}:{match_number}").shuffle(pair)
+    return {"A": pair[0], "B": pair[1]}

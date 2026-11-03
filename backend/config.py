@@ -75,3 +75,19 @@ STRATEGIES = {
     "Practical implementation first": "Give exact steps, values, names and commands that the user "
     "can act on today.",
 }
+
+# criterion: (weight out of 100, what the judge is told). Each is scored 0 to 10.
+RUBRIC = {
+    "correctness": (30, "Is it right? No false claims, logic errors or bugs. 10: nothing wrong "
+                        "after checking; 7: minor slips; 4: a real error the user would hit; "
+                        "0-2: wrong at the core."),
+    "completeness": (25, "Does it meet every requirement the task states? 10: all met fully; "
+                         "7: one is thin; 4: one is missing; 0-2: answers a different question."),
+    "robustness": (20, "Does it hold up against this match's attacks? 10: all fixed or correctly "
+                       "rebutted; 7: one MINOR standing; 4: a MAJOR standing or a fix broke "
+                       "something; 0-2: a FATAL standing."),
+    "specificity": (15, "Could the user act on it now without guessing? 10: immediately; "
+                        "7: one or two guesses; 4: mostly vague; 0-2: generic advice."),
+    "clarity": (10, "Is it easy to read and use, at a length that fits? 10: obvious structure, "
+                    "no padding; 7: some padding; 4: the user has to dig; 0-2: hard to follow."),
+}
