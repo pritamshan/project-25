@@ -79,3 +79,81 @@ class Match(SQLModel, table=True):
     decided_by: str | None = None
     judge_reason: str | None = None
     scores: dict | None = Field(default=None, sa_column=Column(JSON))
+
+
+class Attack(SQLModel, table=True):
+    """The attacks one competitor made in one match."""
+
+    __tablename__ = "attacks"
+    __table_args__ = (UniqueConstraint("match_id", "attacker_id"),)
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    match_id: str = Field(index=True)
+    attacker_id: str
+    target_id: str
+    records: list = Field(default_factory=list, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Defence(SQLModel, table=True):
+    """One competitor's answers to the attacks, and its revised solution."""
+
+    __tablename__ = "defences"
+    __table_args__ = (UniqueConstraint("match_id", "defender_id"),)
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    match_id: str = Field(index=True)
+    defender_id: str
+    records: list = Field(default_factory=list, sa_column=Column(JSON))
+    revised_solution: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Evaluation(SQLModel, table=True):
+    """The judge's validated verdict and who A and B really were."""
+
+    __tablename__ = "evaluations"
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    match_id: str = Field(unique=True, index=True)
+    mapping: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    verdict: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    preferred_id: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Event(SQLModel, table=True):
+    """Tournament history, in order."""
+
+    __tablename__ = "events"
+
+    id: int | None = Field(default=None, primary_key=True)
+    run_id: str = Field(index=True)
+    type: str
+    round: int | None = None
+    match_id: str | None = None
+    agent_id: str | None = None
+    payload: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ApiRequest(SQLModel, table=True):
+    """One attempt to call the model, written before it is sent."""
+
+    __tablename__ = "api_requests"
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    run_id: str = Field(index=True)
+    phase: str
+    match_id: str | None = None
+    agent_id: str | None = None
+    model: str
+    attempt: int
+    live: bool = False
+    status: str = "reserved"  # reserved | succeeded | failed | unknown
+    error: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cost: float | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    finished_at: datetime | None = None
