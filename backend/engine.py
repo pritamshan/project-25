@@ -114,3 +114,27 @@ def blind_mapping(
     pair = [first_id, second_id]
     random.Random(f"blind:{seed}:{round_number}:{match_number}").shuffle(pair)
     return {"A": pair[0], "B": pair[1]}
+
+
+def weighted_total(scores: Scores) -> float:
+    """sum((score / 10) * weight) over the rubric: 0 to 100."""
+    values = scores.model_dump()
+    return round(sum(values[name] / 10 * weight for name, (weight, _) in RUBRIC.items()), 2)
+
+
+def standing_attacks(candidate: CandidateVerdict) -> int:
+    return sum(check.verdict == "STANDING" for check in candidate.attack_checks)
+
+
+def decide(verdict: Verdict) -> tuple[str, dict[str, float], str]:
+    """Choose the winner from a validated verdict.
+
+    Returns:
+        (winning label, {label: weighted total}, the rule that decided it)
+    """
+    a, b = verdict.candidates.A, verdict.candidates.B
+    totals = {"A": weighted_total(a.scores), "B": weighted_total(b.scores)}
+
+    # A candidate with a verified fatal flaw cannot beat one without.
+    if (a.fatal_flaw is None) != (b.fatal_flaw is None):
+        return ("A" if a.fatal_flaw is None else "B"), totals, "fatal_flaw"

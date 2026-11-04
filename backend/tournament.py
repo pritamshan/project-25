@@ -252,3 +252,120 @@ class Tournament:
                     session.get(Match, match.id).status = "defending"
             session.commit()
         await self._gather(calls)
+
+    async def judge_matches(self, matches: list[Match]) -> None:
+        """Phase 4: one blind judge call per match. Phase 5 follows as each verdict is saved."""
+        calls = []
+        with new_session(self.engine) as session:
+            for match in matches:
+                received = {a.target_id: a.records for a in self._rows(session, Attack, match)}
+                defences = {d.defender_id: d for d in self._rows(session, Defence, match)}
+                mapping = blind_mapping(match.agent_1_id, match.agent_2_id, self.run_row.seed,
+                                        match.round, match.number)
+                candidates = {
+                    label: {"solution": defences[agent_id].revised_solution,
+                            "attacks": received[agent_id],
+                            "responses": defences[agent_id].records}
+                    for label, agent_id in mapping.items()
+                }
+                ids = {label: [a["id"] for a in c["attacks"]] for label, c in candidates.items()}
+                calls.append(self._call(
+                    "judge",
+                    judge_prompt(self.run_row.task, candidates, match.is_championship),
+                    partial(parse_verdict, attack_ids=ids),
+                    partial(self._save_verdict, match.id, mapping),
+                    match_id=match.id,
+                ))
+                session.get(Match, match.id).status = "judging"
+            session.commit()
+        await self._gather(calls)
+
+    # -- saving results ------------------------------------------------------
+
+    def _save_solution(self, agent_id: str, session: Session, solution: str) -> None:
+        agent = session.get(Agent, agent_id)
+        agent.initial_solution = agent.current_solution = solution
+        _record(session, self.run_id, "solution_submitted", agent_id=agent_id)
+
+    def _save_attack(self, match_id: str, attacker_id: str, target_id: str,
+                     session: Session, records: list[dict]) -> None:
+        session.add(Attack(match_id=match_id, attacker_id=attacker_id, target_id=target_id,
+                           records=records))
+        _record(session, self.run_id, "attack_submitted", match=session.get(Match, match_id),
+                agent_id=attacker_id, count=len(records))
+
+    def _save_defence(self, match_id: str, defender_id: str, session: Session,
+                      defence: tuple[list[dict], str]) -> None:
+        records, revised = defence
+        session.add(Defence(match_id=match_id, defender_id=defender_id, records=records,
+                            revised_solution=revised))
+        conceded = sum(r["decision"] == "CONCEDE" for r in records)
+        _record(session, self.run_id, "defence_submitted", match=session.get(Match, match_id),
+                agent_id=defender_id, conceded=conceded, rebutted=len(records) - conceded)
+
+    def _save_verdict(self, match_id: str, mapping: dict, session: Session,
+                      verdict: Verdict) -> None:
+        """Phase 5: store the verdict, let Python decide and apply the result, all or nothing."""
+        winner_label, totals, rule = decide(verdict)
+        loser_label = "B" if winner_label == "A" else "A"
+
+        run = session.get(Run, self.run_id)
+        match = session.get(Match, match_id)
+        for defence in self._rows(session, Defence, match):
+            session.get(Agent, defence.defender_id).current_solution = defence.revised_solution
+        winner = session.get(Agent, mapping[winner_label])
+        loser = session.get(Agent, mapping[loser_label])
+
+        session.add(Evaluation(match_id=match.id, mapping=mapping, verdict=verdict.model_dump(),
+                               preferred_id=mapping[verdict.preferred]))
+        match.status = "decided"
+        match.winner_id, match.loser_id = winner.id, loser.id
+        match.decided_by, match.judge_reason = rule, verdict.reason
+        match.scores = {
+            mapping[label]: {
+                "total": totals[label],
+                "criteria": candidate.scores.model_dump(),
+                "fatal": candidate.fatal_flaw is not None,
+                "standing": standing_attacks(candidate),
+            }
+            for label, candidate in (("A", verdict.candidates.A), ("B", verdict.candidates.B))
+        }
+        loser.status, loser.eliminated_round = "eliminated", match.round
+        _record(session, run.id, "match_decided", match=match, agent_id=winner.id,
+                decided_by=rule)
+        _record(session, run.id, "eliminated", match=match, agent_id=loser.id)
+
+        if not match.is_championship:
+            _record(session, run.id, "advanced", match=match, agent_id=winner.id, via="match")
+            return
+        winner.status = "champion"
+        run.champion_agent_id = winner.id
+        run.final_response, run.final_source = final_answer(
+            verdict, winner_label, winner.current_solution
+        )
+        if run.final_source != "judge_polish":
+            kind = "synthesis_mismatch" if verdict.final_response else "synthesis_missing"
+            _record(session, run.id, kind, match=match, agent_id=winner.id)
+        run.status, run.finished_at = "completed", utcnow()
+        _record(session, run.id, "champion", match=match, agent_id=winner.id)
+
+    # -- plumbing --------------------------------------------------------------
+
+    async def _call(self, phase: str, prompt: str, parse, save,
+                    match_id: str | None = None, agent_id: str | None = None) -> None:
+        """One logical call: reserve, send, validate, save. At most two attempts."""
+        feedback = None
+        for attempt in range(1, MAX_ATTEMPTS_PER_CALL + 1):
+            async with self._slots:
+                if self.pacer:
+                    await self.pacer.wait()
+                if self._stopped:
+                    return
+                try:
+                    request = reserve(self.engine, ApiRequest(
+                        run_id=self.run_id, phase=phase, match_id=match_id, agent_id=agent_id,
+                        model=self.run_row.model, attempt=attempt, live=self.run_row.live,
+                    ))
+                except RequestRefused as exc:
+                    self._stopped = True
+                    raise PhaseError(phase, str(exc)) from exc
