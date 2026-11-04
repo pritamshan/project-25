@@ -161,3 +161,94 @@ class Tournament:
         except Exception as exc:
             self._fail("internal", repr(exc))
             raise
+
+    async def spawn_solutions(self) -> None:
+        """Phase 1: every competitor without a solution writes one."""
+        with new_session(self.engine) as session:
+            waiting = [a for a in self._agents(session).values() if a.initial_solution is None]
+        await self._gather(
+            self._call("spawn", spawn_prompt(self.run_row.task, agent.card), parse_solution,
+                       partial(self._save_solution, agent.id), agent_id=agent.id)
+            for agent in waiting
+        )
+
+    def open_round(self) -> list[Match]:
+        """The matches still to be decided, pairing the survivors when a round is complete."""
+        with new_session(self.engine) as session:
+            unfinished = session.exec(
+                select(Match)
+                .where(Match.run_id == self.run_id, Match.status != "decided")
+                .order_by(Match.number)
+            ).all()
+            if unfinished:
+                return list(unfinished)
+            alive = [a for a in self._agents(session).values() if a.status == "active"]
+            if len(alive) < 2:
+                return []
+
+            run = session.get(Run, self.run_id)
+            run.current_round += 1
+            entrants = [(a.id, a.card["reasoning_mode"]["name"]) for a in alive]
+            pairs, bye = pair_round(entrants, run.seed, run.current_round)
+            solutions = {a.id: a.current_solution for a in alive}
+            matches = [
+                Match(run_id=run.id, round=run.current_round, number=number,
+                      agent_1_id=first, agent_2_id=second, solution_1_in=solutions[first],
+                      solution_2_in=solutions[second], is_championship=len(alive) == 2)
+                for number, (first, second) in enumerate(pairs, 1)
+            ]
+            session.add_all(matches)
+            _record(session, run.id, "round_started", round_number=run.current_round)
+            if bye:
+                run.bye_agent_id = bye
+                _record(session, run.id, "bye", agent_id=bye, round_number=run.current_round)
+                _record(session, run.id, "advanced", agent_id=bye,
+                        round_number=run.current_round, via="bye")
+            session.commit()
+            return matches
+
+    async def run_attacks(self, matches: list[Match]) -> None:
+        """Phase 2: both sides attack. Neither prompt can contain the other side's attacks."""
+        calls = []
+        with new_session(self.engine) as session:
+            agents = self._agents(session)
+            for match in matches:
+                done = {a.attacker_id for a in self._rows(session, Attack, match)}
+                for attacker_id, target_id, own, target in _sides(match):
+                    if attacker_id in done:
+                        continue
+                    prompt = attack_prompt(self.run_row.task, agents[attacker_id].card, own, target)
+                    calls.append(self._call(
+                        "attack", prompt, parse_attacks,
+                        partial(self._save_attack, match.id, attacker_id, target_id),
+                        match_id=match.id, agent_id=attacker_id,
+                    ))
+                if len(done) < 2:
+                    session.get(Match, match.id).status = "attacking"
+            session.commit()
+        await self._gather(calls)
+
+    async def run_defences(self, matches: list[Match]) -> None:
+        """Phase 3: each side answers every attack against it and revises."""
+        calls = []
+        with new_session(self.engine) as session:
+            agents = self._agents(session)
+            for match in matches:
+                received = {a.target_id: a.records for a in self._rows(session, Attack, match)}
+                done = {d.defender_id for d in self._rows(session, Defence, match)}
+                for defender_id, _, own, _ in _sides(match):
+                    if defender_id in done:
+                        continue
+                    attacks = received[defender_id]
+                    prompt = defence_prompt(self.run_row.task, agents[defender_id].card, own, attacks)
+                    parse = partial(parse_defence, attack_ids=[a["id"] for a in attacks],
+                                    previous=own)
+                    calls.append(self._call(
+                        "defence", prompt, parse,
+                        partial(self._save_defence, match.id, defender_id),
+                        match_id=match.id, agent_id=defender_id,
+                    ))
+                if len(done) < 2:
+                    session.get(Match, match.id).status = "defending"
+            session.commit()
+        await self._gather(calls)
