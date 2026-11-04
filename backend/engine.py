@@ -138,3 +138,25 @@ def decide(verdict: Verdict) -> tuple[str, dict[str, float], str]:
     # A candidate with a verified fatal flaw cannot beat one without.
     if (a.fatal_flaw is None) != (b.fatal_flaw is None):
         return ("A" if a.fatal_flaw is None else "B"), totals, "fatal_flaw"
+
+    # Otherwise the first of these that differs decides; higher is better for A and B alike.
+    for rule, value_a, value_b in (
+        ("total", totals["A"], totals["B"]),
+        ("standing_attacks", -standing_attacks(a), -standing_attacks(b)),
+        ("correctness", a.scores.correctness, b.scores.correctness),
+    ):
+        if value_a != value_b:
+            return ("A" if value_a > value_b else "B"), totals, rule
+
+    return verdict.preferred, totals, "judge_preference"
+
+
+def final_answer(verdict: Verdict, winner_label: str, revised_solution: str) -> tuple[str, str]:
+    """The response to show the user, and where it came from.
+
+    The judge polishes blind, so its text counts only if it polished the candidate Python chose.
+    """
+    polish = verdict.final_response
+    if polish and polish.based_on == winner_label:
+        return polish.text, "judge_polish"
+    return revised_solution, "winner_revision"

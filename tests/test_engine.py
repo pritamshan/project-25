@@ -249,3 +249,65 @@ def test_defence_with_no_attacks():
 def test_empty_solution_is_rejected():
     with pytest.raises(ValueError):
         parse_solution("  \n ")
+
+
+def raw_verdict(**changes_to_a):
+    a = {**candidate(), "attack_checks": [{"id": 1, "verdict": "fixed"}], **changes_to_a}
+    return {"candidates": {"A": a, "B": candidate()}, "preferred": "Candidate A", "reason": "x"}
+
+
+def test_live_judge_faults_are_repaired():
+    # The shape of the 2026-12-03 live failures: a quoted phrase inside a note, and chatter
+    # with braces after the object ("Expecting ',' delimiter" and "Extra data").
+    raw = json.dumps(raw_verdict(attack_checks=[{"id": 1, "verdict": "FIXED", "note": "QUOTE"}]))
+    quoted = raw.replace("QUOTE", 'the bullet "Led a team of 5" now has a number')
+    trailing = raw + "\nNote: scores follow the rubric {weights in brackets}."
+    for text in (quoted, trailing, f"```json\n{quoted}\n```"):
+        verdict = parse_verdict(text, {"A": [1], "B": []})
+        assert verdict.preferred == "A"
+    note = parse_verdict(quoted, {"A": [1], "B": []}).candidates.A.attack_checks[0].note
+    assert note == 'the bullet "Led a team of 5" now has a number'
+
+
+def test_unrepairable_json_says_where_it_broke():
+    with pytest.raises(ValueError, match="near: .*use single quotes"):
+        parse_verdict('{"candidates": {"A": oops}}', {"A": [], "B": []})
+
+
+def test_verdict_is_normalised():
+    parsed = parse_verdict(json.dumps(raw_verdict(fatal_flaw="none")), {"A": [1], "B": []})
+    assert parsed.preferred == "A"
+    assert parsed.candidates.A.fatal_flaw is None
+    assert parsed.candidates.A.attack_checks[0].verdict == "FIXED"
+
+
+@pytest.mark.parametrize("changes", [
+    {"scores": dict.fromkeys(RUBRIC, 11)},
+    {"scores": dict.fromkeys(RUBRIC, -1)},
+    {"scores": dict.fromkeys(RUBRIC, True)},
+    {"scores": {**dict.fromkeys(RUBRIC, 5), "clarity": None}},
+    {"scores": {"correctness": 5}},
+    {"scores": dict.fromkeys(RUBRIC, float("nan"))},
+    {"fatal_flaw": {"description": "bad", "evidence": ""}},  # fatal without evidence
+    {"fatal_flaw": True},
+    {"attack_checks": []},  # attack 1 not verified
+    {"attack_checks": [{"id": 2, "verdict": "FIXED"}]},
+    {"attack_checks": [{"id": 1, "verdict": "MAYBE"}]},
+])
+def test_invalid_or_incomplete_verdicts_are_rejected(changes):
+    with pytest.raises(ValueError):
+        parse_verdict(json.dumps(raw_verdict(**changes)), {"A": [1], "B": []})
+
+
+@pytest.mark.parametrize("missing", ["preferred", "reason", "candidates"])
+def test_verdict_missing_a_field_is_rejected(missing):
+    raw = raw_verdict()
+    del raw[missing]
+    with pytest.raises(ValueError):
+        parse_verdict(json.dumps(raw), {"A": [1], "B": []})
+
+
+def test_a_bad_polish_does_not_discard_the_verdict():
+    for polish in ({"based_on": "C", "text": "x"}, {"based_on": "A"}, "just text", None):
+        raw = {**raw_verdict(), "final_response": polish}
+        assert parse_verdict(json.dumps(raw), {"A": [1], "B": []}).final_response is None
