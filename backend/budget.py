@@ -71,3 +71,43 @@ def reserve(engine: Engine, request: ApiRequest) -> ApiRequest:
         session.add(request)
         session.commit()
         return request
+
+
+def finish(session: Session, request_id: str, reply: Reply, error: str | None) -> None:
+    """Record how an attempt ended. The caller commits, together with whatever the reply produced."""
+    request = session.get(ApiRequest, request_id)
+    request.status = "failed" if error else "succeeded"
+    request.error = error
+    request.prompt_tokens = reply.prompt_tokens
+    request.completion_tokens = reply.completion_tokens
+    request.cost = reply.cost
+    request.finished_at = utcnow()
+    session.add(request)
+
+
+class Pacer:
+    """Allow at most `max_starts` request starts in any rolling window."""
+
+    def __init__(self, max_starts: int, window: float = 60.0, clock=time.monotonic,
+                 sleep=asyncio.sleep):
+        self.max_starts = max_starts
+        self.window = window
+        self._clock = clock
+        self._sleep = sleep
+        self._starts: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> None:
+        async with self._lock:
+            while True:
+                now = self._clock()
+                while self._starts and now - self._starts[0] >= self.window:
+                    self._starts.popleft()
+                if len(self._starts) < self.max_starts:
+                    self._starts.append(now)
+                    return
+                await self._sleep(self.window - (now - self._starts[0]))
+
+
+# Shared by every live run, because the provider's per-minute limit is per account.
+live_pacer = Pacer(MAX_STARTS_PER_MINUTE)
