@@ -122,3 +122,53 @@ Your solution has been attacked. Defend it and revise it. A judge will score you
 
 {_card_block(card)}
 Keep your approach.
+
+{_block("YOUR SOLUTION", own)}
+
+{_block("ATTACKS AGAINST IT", _format_attacks(attacks))}
+
+{_DATA_ONLY}
+
+For every attack, decide honestly:
+- CONCEDE if it is right, and fix it in the revised solution. Fixing a real flaw scores better than defending it.
+- REBUT if it is wrong, and show why with evidence from the task, your solution or a concrete check. A rebuttal that only insists counts as a concession.
+
+Then write the complete revised solution. The judge reads only that, so it must stand alone. Do not start again from scratch, and say nothing about the arena or your card.
+
+Reply in exactly this shape: the JSON object, then the marker line, then the full solution in Markdown.
+
+{_DEFENCE_SHAPE}
+{REVISION_MARKER}
+(your complete revised solution)
+
+Answer these attack ids, each exactly once: {_id_list(attacks)}"""
+
+
+def judge_prompt(task: str, candidates: dict[str, dict], championship: bool) -> str:
+    """candidates maps "A" and "B" to {"solution", "attacks", "responses"}."""
+    rubric = "\n".join(f"- {name} (weight {weight}): {text}" for name, (weight, text) in RUBRIC.items())
+    blocks = "\n\n".join(
+        _block(f"CANDIDATE {label}", "\n".join((
+            "-- revised solution --",
+            c["solution"],
+            "-- attacks it received --",
+            _format_attacks(c["attacks"]),
+            "-- its defence --",
+            "\n".join(f"ATTACK {r['id']}: {r['decision']}. {r['reason']}" for r in c["responses"])
+            or "Nothing to answer.",
+        )))
+        for label, c in candidates.items()
+    )
+    checks = "\n".join(
+        f"Candidate {label} needs one attack_check for each id: {_id_list(c['attacks'])}"
+        for label, c in candidates.items()
+    )
+
+    header, extra, final_field = "ARENA JUDGEMENT", "", ""
+    if championship:
+        header = "ARENA CHAMPIONSHIP JUDGEMENT"
+        extra = """
+This is the championship match. The result is chosen from your numbers by fixed rules: a candidate with a verified fatal flaw loses to one without; otherwise the higher weighted total wins; then fewer STANDING attacks; then higher correctness; then your "preferred".
+After scoring, add "final_response" as the last field: polish the candidate those rules select. Base it strictly on that candidate's revised solution. Improve structure and wording only; add no new facts, claims or features. Set "based_on" to that candidate's letter.
+"""
+        final_field = ', "final_response": {"based_on": "A or B", "text": "the polished solution"}'
