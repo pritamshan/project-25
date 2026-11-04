@@ -247,3 +247,142 @@ def test_no_more_than_four_requests_at_once(engine):
 
 def test_live_runs_are_paced(engine):
     starts = []
+
+    class CountingPacer(Pacer):
+        async def wait(self):
+            starts.append(1)
+
+    run = create_run(engine, TASK, 7, MODEL, live=True)
+    play(engine, run.id, MockOpenRouter(), pacer=CountingPacer(16))
+    assert len(starts) == 37
+
+
+# ---------------------------------------------------------------------------
+# Decisions driven by the judge
+# ---------------------------------------------------------------------------
+
+
+def test_fatal_flaw_beats_scores_and_the_wrong_polish_is_discarded(engine):
+    def script(prompt, verdict):
+        level(verdict)
+        verdict["candidates"]["A"]["scores"] = dict.fromkeys(RUBRIC, 10)
+        verdict["candidates"]["A"]["fatal_flaw"] = {"description": "broken", "evidence": "step 1"}
+        verdict["preferred"] = "A"
+        verdict["final_response"] = {"based_on": "A", "text": "POLISH OF THE LOSER"}
+        return verdict
+
+    run, _ = finished(engine, ScriptedJudge(script))
+    assert run.status == "completed"
+    mappings = {e.match_id: e.mapping for e in rows(engine, Evaluation)}
+    for match in rows(engine, Match):
+        assert match.decided_by == "fatal_flaw"
+        assert match.winner_id == mappings[match.id]["B"]
+        assert match.scores[match.winner_id]["total"] < match.scores[match.loser_id]["total"]
+    champion = one(engine, Agent, status="champion")
+    assert run.final_source == "winner_revision"
+    assert run.final_response == champion.current_solution
+    assert len(rows(engine, Event, type="synthesis_mismatch")) == 1
+
+
+def test_exact_ties_follow_the_judge_preference(engine):
+    def script(prompt, verdict):
+        level(verdict)["preferred"] = "B"
+        return verdict
+
+    run, _ = finished(engine, ScriptedJudge(script))
+    mappings = {e.match_id: e.mapping for e in rows(engine, Evaluation)}
+    for match in rows(engine, Match):
+        assert (match.decided_by, match.winner_id) == ("judge_preference", mappings[match.id]["B"])
+    assert run.final_source == "winner_revision"
+    assert len(rows(engine, Event, type="synthesis_missing")) == 1
+
+
+def test_ties_on_total_are_broken_by_standing_attacks(engine):
+    def script(prompt, verdict):
+        level(verdict)["preferred"] = "A"
+        for check in verdict["candidates"]["A"]["attack_checks"]:
+            check["verdict"] = "STANDING"
+        for check in verdict["candidates"]["B"]["attack_checks"]:
+            check["verdict"] = "FIXED"
+        return verdict
+
+    finished(engine, ScriptedJudge(script))
+    mappings = {e.match_id: e.mapping for e in rows(engine, Evaluation)}
+    attacked = {(a.match_id, a.target_id): len(a.records) for a in rows(engine, Attack)}
+    for match in rows(engine, Match):
+        a, b = mappings[match.id]["A"], mappings[match.id]["B"]
+        # Every attack on A stands and none on B does, so B wins unless A had none.
+        assert match.winner_id == (b if attacked[match.id, a] else a)
+
+
+# ---------------------------------------------------------------------------
+# Invalid output and failed requests
+# ---------------------------------------------------------------------------
+
+
+def test_one_invalid_verdict_is_retried_with_the_reason(engine):
+    run, mock = finished(engine, MockOpenRouter(faults={("judge", 1): "invalid"}))
+    assert run.status == "completed"
+    spent = used(engine, run.id)
+    assert (spent["attempts"], spent["succeeded"], spent["failed"]) == (38, 37, 1)
+    retries = [p for p in prompts(mock, "judge") if "previous reply was rejected" in p]
+    assert len(retries) == 1 and "no JSON object" in retries[0]
+    failed = one(engine, ApiRequest, status="failed")
+    assert failed.phase == "judge" and failed.error.startswith("invalid output")
+
+
+def test_a_judge_that_stays_invalid_produces_no_winner(engine):
+    always = {("judge", n): "invalid" for n in range(1, 20)}
+    run, mock = finished(engine, MockOpenRouter(faults=always))
+    assert (run.status, run.failed_phase) == ("failed", "judge")
+    assert "invalid output" in run.error
+    assert run.champion_agent_id is None and run.final_response is None
+    assert all(m.winner_id is None and m.status == "judging" for m in rows(engine, Match))
+    assert rows(engine, Evaluation) == []
+    assert not rows(engine, Agent, status="eliminated")
+    # Each judge call is tried at most twice, and no later round starts.
+    assert max(Counter(r.match_id for r in rows(engine, ApiRequest, phase="judge")).values()) <= 2
+    assert {m.round for m in rows(engine, Match)} == {1}
+
+
+def test_finished_siblings_are_kept_and_resume_makes_only_the_missing_calls(engine):
+    class OneMatchFails(MockOpenRouter):
+        doomed = None
+
+        def reply(self, phase, prompt):
+            if phase == "judge":
+                key = prompt.split("\n\nYour previous reply")[0]
+                self.doomed = self.doomed or key
+                if key == self.doomed:
+                    return "not a verdict"
+            return super().reply(phase, prompt)
+
+    run, _ = finished(engine, OneMatchFails())
+    assert run.status == "failed"
+    assert Counter(m.status for m in rows(engine, Match)) == {"decided": 2, "judging": 1}
+    decided = {m.id: m.winner_id for m in rows(engine, Match, status="decided")}
+    before = used(engine, run.id)
+
+    resume_run(engine, run.id)
+    mock = MockOpenRouter()
+    play(engine, run.id, mock)
+
+    assert one(engine, Run, id=run.id).status == "completed"
+    assert len(mock.calls) == 37 - before["succeeded"]
+    assert used(engine, run.id)["attempts"] == before["attempts"] + len(mock.calls)
+    assert set(succeeded_calls(engine).values()) == {1}
+    assert all(one(engine, Match, id=m).winner_id == w for m, w in decided.items())
+
+
+@pytest.mark.parametrize("phase, fault", [
+    (phase, fault)
+    for phase in ("spawn", "attack", "defence", "judge")
+    for fault in ("500", "429", "timeout", "invalid", "truncated")
+    if (phase, fault) != ("spawn", "invalid")  # see the next test
+])
+def test_one_transient_failure_in_any_phase_is_retried_once(engine, phase, fault):
+    run, mock = finished(engine, MockOpenRouter(faults={(phase, 1): fault}))
+    assert run.status == "completed"
+    spent = used(engine, run.id)
+    assert (spent["attempts"], spent["succeeded"], spent["failed"]) == (38, 37, 1)
+    assert len(mock.calls) == 38

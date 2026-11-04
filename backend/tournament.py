@@ -369,3 +369,50 @@ class Tournament:
                 except RequestRefused as exc:
                     self._stopped = True
                     raise PhaseError(phase, str(exc)) from exc
+
+                reply = await query_model(
+                    self.client, self.run_row.model,
+                    retry_prompt(prompt, feedback) if feedback else prompt,
+                )
+                error, result = reply.error, None
+                if error is None:
+                    try:
+                        result = parse(reply.content)
+                    except ValueError as exc:
+                        feedback = str(exc)
+                        error = f"invalid output: {feedback}"[:1000]
+                with new_session(self.engine) as session:
+                    if error is None:
+                        save(session, result)
+                    finish(session, request.id, reply, error)
+                    session.commit()
+
+            if error is None:
+                return
+            if attempt == MAX_ATTEMPTS_PER_CALL or (reply.error and not reply.retryable):
+                break
+            await asyncio.sleep(reply.retry_after)
+
+        self._stopped = True  # queued calls are never sent
+        raise PhaseError(phase, error)
+
+    async def _gather(self, calls) -> None:
+        """Let every call in flight finish and be saved before reporting a failure."""
+        for result in await asyncio.gather(*calls, return_exceptions=True):
+            if isinstance(result, BaseException):
+                raise result
+
+    def _agents(self, session: Session) -> dict[str, Agent]:
+        query = select(Agent).where(Agent.run_id == self.run_id).order_by(Agent.slot)
+        return {agent.id: agent for agent in session.exec(query)}
+
+    def _rows(self, session: Session, table: type[Attack] | type[Defence], match: Match) -> list:
+        return session.exec(select(table).where(table.match_id == match.id)).all()
+
+    def _fail(self, phase: str, message: str) -> None:
+        with new_session(self.engine) as session:
+            run = session.get(Run, self.run_id)
+            run.status, run.failed_phase, run.error = "failed", phase, message
+            _close_open_requests(session, "the run failed before a reply was recorded")
+            _record(session, self.run_id, "run_failed", phase=phase, error=message)
+            session.commit()

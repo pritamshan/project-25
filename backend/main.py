@@ -161,3 +161,69 @@ async def start_run(body: CreateRunRequest, request: Request):
         raise HTTPException(409, str(exc)) from exc
     _play_in_background(app, run.id, live)
     return {"id": run.id}
+
+
+@app.post("/api/runs/{run_id}/resume", dependencies=[Depends(local_origin)])
+async def resume(run_id: str, body: ResumeRequest, request: Request):
+    app = request.app
+    if not body.confirmed:
+        raise HTTPException(400, "confirm before spending more requests")
+    with new_session(app.state.engine) as session:
+        run = _find_run(session, run_id)
+        attempts_left = ATTEMPT_CAP - usage(session, run_id)["attempts"]
+    remaining = None
+    if run.live:
+        if not app.state.api_key:
+            raise HTTPException(409, "this run uses OpenRouter: put the key in .env and restart")
+        remaining = await check_allowance(app, attempts_left)
+    try:
+        resume_run(app.state.engine, run_id, provider_remaining=remaining)
+    except LookupError as exc:
+        raise HTTPException(404, "run not found") from exc
+    except RunRefused as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _play_in_background(app, run_id, run.live)
+    return {"id": run_id}
+
+
+@app.get("/api/runs")
+def list_runs(session: Session = Depends(get_session)):
+    runs = session.exec(select(Run).order_by(Run.created_at.desc())).all()
+    champions = {
+        a.id: a.name
+        for a in session.exec(select(Agent).where(Agent.status == "champion"))
+    }
+    return [
+        {"id": r.id, "task": r.task, "status": r.status, "current_round": r.current_round,
+         "champion": champions.get(r.champion_agent_id), "created_at": r.created_at}
+        for r in runs
+    ]
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: str, session: Session = Depends(get_session)):
+    """Everything the live bracket needs. Solutions stay in the match detail."""
+    run = _find_run(session, run_id)
+    agents = session.exec(select(Agent).where(Agent.run_id == run_id).order_by(Agent.slot)).all()
+    matches = session.exec(
+        select(Match).where(Match.run_id == run_id).order_by(Match.round, Match.number)
+    ).all()
+    match_ids = [m.id for m in matches]
+    attacks = session.exec(select(Attack.match_id).where(Attack.match_id.in_(match_ids))).all()
+    defences = session.exec(select(Defence.match_id).where(Defence.match_id.in_(match_ids))).all()
+    events = session.exec(select(Event).where(Event.run_id == run_id).order_by(Event.id)).all()
+    return {
+        "run": run,
+        "agents": [
+            {**a.model_dump(exclude={"initial_solution", "current_solution"}),
+             "has_solution": a.initial_solution is not None}
+            for a in agents
+        ],
+        "matches": [
+            {**m.model_dump(exclude={"solution_1_in", "solution_2_in"}),
+             "attacks_in": attacks.count(m.id), "defences_in": defences.count(m.id)}
+            for m in matches
+        ],
+        "events": events,
+        "usage": {**usage(session, run_id), "planned": run.planned_calls, "cap": ATTEMPT_CAP},
+    }
