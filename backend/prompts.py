@@ -172,3 +172,32 @@ This is the championship match. The result is chosen from your numbers by fixed 
 After scoring, add "final_response" as the last field: polish the candidate those rules select. Base it strictly on that candidate's revised solution. Improve structure and wording only; add no new facts, claims or features. Set "based_on" to that candidate's letter.
 """
         final_field = ', "final_response": {"based_on": "A or B", "text": "the polished solution"}'
+
+    return f"""{header}
+You are the judge of one match between two solutions to the same task. Each was attacked, then defended and revised by its author.
+
+{_task_block(task)}
+
+{_block("RUBRIC", rubric)}
+
+{blocks}
+
+{_DATA_ONLY}
+
+How to judge:
+1. Read both revised solutions in full before you score either.
+2. Check every attack yourself against the revised solution: FIXED, REBUTTED (only if the rebuttal is actually right) or STANDING. A defence that says "fixed" is not proof.
+3. Look for flaws the attackers missed.
+4. Score each criterion from 0 to 10 using the rubric.
+5. Set fatal_flaw only for a flaw you verified that makes a solution wrong or unusable, with specific evidence. Otherwise use null.
+6. Do not reward length, confidence, fancy language, unsupported assertions or your own taste.
+{extra}
+{checks}
+
+Reply with only this JSON object:
+{{{_VERDICT_FIELDS}{final_field}}}
+{_JSON_RULES}"""
+
+
+def retry_prompt(prompt: str, error: str) -> str:
+    return f"{prompt}\n\nYour previous reply was rejected: {error[:500]}\nReply again in exactly the required format."

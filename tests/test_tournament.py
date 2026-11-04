@@ -386,3 +386,169 @@ def test_one_transient_failure_in_any_phase_is_retried_once(engine, phase, fault
     spent = used(engine, run.id)
     assert (spent["attempts"], spent["succeeded"], spent["failed"]) == (38, 37, 1)
     assert len(mock.calls) == 38
+
+
+def test_any_non_empty_text_is_accepted_as_a_solution(engine):
+    # A solution is free Markdown, so a refusal enters the bracket and the attacks must catch it.
+    run, mock = finished(engine, MockOpenRouter(faults={("spawn", 1): "invalid"}))
+    assert run.status == "completed" and len(mock.calls) == 37
+    assert one(engine, Agent, initial_solution="I cannot answer that.")
+
+
+@pytest.mark.parametrize("fault", ["401", "429-daily"])
+def test_hopeless_errors_are_not_retried_and_nothing_queued_is_sent(engine, fault):
+    run, mock = finished(engine, MockOpenRouter(faults={("spawn", n): fault for n in range(1, 8)}))
+    assert (run.status, run.failed_phase) == ("failed", "spawn")
+    # Four were in flight; the other three competitors are never sent.
+    assert len(mock.calls) == 4
+    assert used(engine, run.id)["attempts"] == 4
+
+
+class FirstTriesFail(MockOpenRouter):
+    """The first `failures` distinct prompts get a 500 once."""
+
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = failures
+        self.seen = set()
+        self.transport = httpx.MockTransport(self.handle)
+
+    async def handle(self, request):
+        key = request.content
+        if key not in self.seen and self.failures:
+            self.seen.add(key)
+            self.failures -= 1
+            return httpx.Response(500)
+        self.seen.add(key)
+        return await super().handle(request)
+
+
+def test_eight_failures_still_finish_using_exactly_45_attempts(engine):
+    run, _ = finished(engine, FirstTriesFail(8))
+    assert run.status == "completed"
+    spent = used(engine, run.id)
+    assert (spent["attempts"], spent["succeeded"], spent["failed"]) == (45, 37, 8)
+
+
+def test_the_ninth_failure_stops_the_run_within_budget(engine):
+    run, _ = finished(engine, FirstTriesFail(9))
+    assert run.status == "failed" and "no longer fit" in run.error
+    spent = used(engine, run.id)
+    assert spent["failed"] == 9 and spent["attempts"] <= 45
+    with pytest.raises(RunRefused, match="too few"):
+        resume_run(engine, run.id)
+
+
+def test_an_unexpected_bug_is_recorded_and_raised(engine):
+    class Broken(MockOpenRouter):
+        async def handle(self, request):
+            raise RuntimeError("bug in the transport")
+
+    mock = Broken()
+    mock.transport = httpx.MockTransport(mock.handle)
+    run = create_run(engine, TASK, 7, MODEL)
+    with pytest.raises(RuntimeError):
+        play(engine, run.id, mock)
+    saved = one(engine, Run, id=run.id)
+    assert (saved.status, saved.failed_phase) == ("failed", "internal")
+    assert "bug in the transport" in saved.error
+    assert not rows(engine, ApiRequest, status="reserved")
+
+
+# ---------------------------------------------------------------------------
+# Restarts, interruption and resume
+# ---------------------------------------------------------------------------
+
+
+class Crash(BaseException):
+    """Stands in for the process dying: nothing gets a chance to record it."""
+
+
+def crashing_at(phase, number):
+    mock = MockOpenRouter()
+    original = mock.reply
+
+    def reply(current, prompt):
+        if current == phase and sum(p == phase for p, _ in mock.calls) >= number:
+            raise Crash()
+        return original(current, prompt)
+
+    mock.reply = reply
+    return mock
+
+
+@pytest.mark.parametrize("phase, number", [
+    ("spawn", 3), ("attack", 4), ("defence", 7), ("judge", 2), ("judge", 6),
+])
+def test_resume_after_a_crash_and_restart(db_url, phase, number):
+    engine = make_engine(db_url)
+    init_db(engine)
+    run = create_run(engine, TASK, 7, MODEL)
+    with pytest.raises(Crash):
+        play(engine, run.id, crashing_at(phase, number))
+    assert one(engine, Run, id=run.id).status == "running"  # as a dead process leaves it
+    engine.dispose()
+
+    engine = make_engine(db_url)  # the server starts again
+    init_db(engine)
+    mark_interrupted(engine)
+    assert one(engine, Run, id=run.id).status == "interrupted"
+    assert not rows(engine, ApiRequest, status="reserved")
+    before = used(engine, run.id)
+    assert before["unknown"] >= 1
+
+    idle = MockOpenRouter()
+    play(engine, run.id, idle)
+    assert idle.calls == []  # nothing restarts without an explicit resume
+
+    resume_run(engine, run.id)
+    mock = MockOpenRouter()
+    play(engine, run.id, mock)
+
+    saved = one(engine, Run, id=run.id)
+    assert saved.status == "completed"
+    assert len(mock.calls) == 37 - before["succeeded"]
+    spent = used(engine, run.id)
+    assert (spent["succeeded"], spent["unknown"]) == (37, before["unknown"])
+    assert spent["attempts"] <= 45
+    assert set(succeeded_calls(engine).values()) == {1}
+    assert len(rows(engine, Match)) == 6 and len(rows(engine, Evaluation)) == 6
+    engine.dispose()
+
+
+def test_cancelling_marks_the_run_interrupted(engine):
+    run = create_run(engine, TASK, 7, MODEL)
+    mock = MockOpenRouter(delay=10)
+
+    async def main():
+        async with make_client(mock.transport) as client:
+            task = asyncio.create_task(Tournament(engine, client, run.id).play())
+            while len(mock.calls) < 4:
+                await asyncio.sleep(0.005)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(main())
+    assert one(engine, Run, id=run.id).status == "interrupted"
+    assert used(engine, run.id)["unknown"] == 4
+
+
+def test_a_completed_run_never_calls_again(engine):
+    run, _ = finished(engine)
+    again = MockOpenRouter()
+    play(engine, run.id, again)
+    assert again.calls == []
+    with pytest.raises(RunRefused):
+        resume_run(engine, run.id)
+
+
+def test_only_one_run_at_a_time(engine):
+    create_run(engine, TASK, 1, MODEL)
+    with pytest.raises(RunRefused, match="already running"):
+        create_run(engine, TASK, 2, MODEL)
+
+
+def test_resuming_an_unknown_run(engine):
+    with pytest.raises(LookupError):
+        resume_run(engine, "nope")
