@@ -154,3 +154,98 @@ def test_next_tie_goes_to_correctness():
     label, totals, rule = decide(verdict(candidate(), higher, preferred="A"))
     assert totals["A"] == totals["B"] == 70
     assert (label, rule) == ("B", "correctness")
+
+
+def test_full_tie_goes_to_the_judge_preference():
+    for preferred in "AB":
+        label, _, rule = decide(verdict(candidate(), candidate(), preferred=preferred))
+        assert (label, rule) == (preferred, "judge_preference")
+
+
+def test_totals_that_are_equal_on_paper_are_equal_in_code():
+    a = candidate(correctness=7.3, completeness=6.1, robustness=5.7, specificity=4.9, clarity=3.3)
+    b = candidate(correctness=7.3, completeness=6.1, robustness=5.7, specificity=5.1, clarity=3.0)
+    totals = decide(verdict(a, b))[1]
+    assert totals["A"] == totals["B"]
+
+
+def test_final_answer_uses_the_polish_only_for_the_real_winner():
+    polished = verdict(candidate(8), candidate(5),
+                       final_response={"based_on": "A", "text": "polished A"})
+    assert final_answer(polished, "A", "revised A") == ("polished A", "judge_polish")
+    assert final_answer(polished, "B", "revised B") == ("revised B", "winner_revision")
+    unpolished = verdict(candidate(8), candidate(5))
+    assert final_answer(unpolished, "A", "revised A") == ("revised A", "winner_revision")
+
+
+# ---------------------------------------------------------------------------
+# Parsing model replies
+# ---------------------------------------------------------------------------
+
+
+ATTACK = {"category": "wrong", "severity": "Major", "where": "step 1", "problem": "off by one"}
+
+
+def test_attacks_are_normalised_numbered_and_capped():
+    text = "Here you go:\n```json\n" + json.dumps({"attacks": [ATTACK] * 9}) + "\n```"
+    attacks = parse_attacks(text)
+    assert [a["id"] for a in attacks] == [1, 2, 3, 4, 5, 6, 7]
+    assert attacks[0]["category"] == "WRONG" and attacks[0]["severity"] == "MAJOR"
+    assert parse_attacks('{"attacks": []}') == []
+
+
+@pytest.mark.parametrize("change", [
+    {"category": "STYLE"}, {"severity": "HUGE"}, {"where": "  "}, {"problem": ""},
+])
+def test_bad_attacks_are_rejected(change):
+    with pytest.raises(ValueError):
+        parse_attacks(json.dumps({"attacks": [{**ATTACK, **change}]}))
+
+
+@pytest.mark.parametrize("text", ["", "no json here", "{broken", '{"other": 1}'])
+def test_unusable_attack_replies_are_rejected(text):
+    with pytest.raises(ValueError):
+        parse_attacks(text)
+
+
+def defence(responses, revised="new solution"):
+    return f"{json.dumps({'responses': responses})}\n{REVISION_MARKER}\n{revised}"
+
+
+def answer(number, decision="CONCEDE"):
+    return {"id": number, "decision": decision, "reason": "checked"}
+
+
+def test_defence_keeps_markdown_and_braces_in_the_revision():
+    revised = '## Plan\n```json\n{"a": 1}\n```'
+    records, solution = parse_defence(defence([answer(1), answer(2, "rebut")], revised),
+                                      [1, 2], "old")
+    assert solution == revised
+    assert [r["decision"] for r in records] == ["CONCEDE", "REBUT"]
+
+
+@pytest.mark.parametrize("text", [
+    json.dumps({"responses": [answer(1), answer(2)]}),  # no revised solution
+    defence([answer(1)]),  # one attack unanswered
+    defence([answer(1), answer(1)]),  # answered twice
+    defence([answer(1), answer(2), answer(3)]),  # an attack that does not exist
+    defence([answer(1), answer(2)], "old"),  # conceded but unchanged
+    defence([answer(1), answer(2)], "   "),
+])
+def test_incomplete_defences_are_rejected(text):
+    with pytest.raises(ValueError):
+        parse_defence(text, [1, 2], "old")
+
+
+def test_an_all_rebuttal_defence_may_keep_the_solution():
+    records, solution = parse_defence(defence([answer(1, "REBUT")], "old"), [1], "old")
+    assert solution == "old"
+
+
+def test_defence_with_no_attacks():
+    assert parse_defence(defence([], "old"), [], "old") == ([], "old")
+
+
+def test_empty_solution_is_rejected():
+    with pytest.raises(ValueError):
+        parse_solution("  \n ")
