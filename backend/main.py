@@ -227,3 +227,28 @@ def get_run(run_id: str, session: Session = Depends(get_session)):
         "events": events,
         "usage": {**usage(session, run_id), "planned": run.planned_calls, "cap": ATTEMPT_CAP},
     }
+
+
+@app.get("/api/runs/{run_id}/matches/{match_id}")
+def get_match(run_id: str, match_id: str, session: Session = Depends(get_session)):
+    """All the evidence of one match."""
+    match = session.get(Match, match_id)
+    if match is None or match.run_id != run_id:
+        raise HTTPException(404, "match not found")
+    return {
+        "match": match,
+        # current_solution is left out: it may come from a later round than this match.
+        "agents": [session.get(Agent, a).model_dump(exclude={"current_solution"})
+                   for a in (match.agent_1_id, match.agent_2_id)],
+        "attacks": session.exec(select(Attack).where(Attack.match_id == match_id)).all(),
+        "defences": session.exec(select(Defence).where(Defence.match_id == match_id)).all(),
+        "evaluation": session.exec(
+            select(Evaluation).where(Evaluation.match_id == match_id)
+        ).first(),
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host=HOST, port=PORT)

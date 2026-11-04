@@ -166,3 +166,106 @@ def test_shutdown_interrupts_and_resume_finishes(mock):
                            json={"confirmed": True}).status_code == 200
         data = wait_for(client, run_id, "completed")
     assert (data["usage"]["attempts"], data["usage"]["succeeded"]) == (41, 37)
+
+
+# ---------------------------------------------------------------------------
+# Live mode, with OpenRouter replaced by the mock
+# ---------------------------------------------------------------------------
+
+
+def test_a_live_run_checks_the_allowance_then_sends_the_key(mock, env_file):
+    env_file.write_text(f'OPENROUTER_API_KEY="{KEY}"\nOPENROUTER_MODEL={LIVE_MODEL}\n')
+    with serve() as client:
+        config = client.get("/api/config").json()
+        assert (config["mode"], config["models"]) == ("live", [LIVE_MODEL])
+        assert client.post("/api/runs", json=NEW_RUN).status_code == 400  # the mock model
+        run_id = client.post("/api/runs", json=LIVE_RUN).json()["id"]
+        data = wait_for(client, run_id, "completed")
+        pages = [client.get(path).text for path in (
+            "/api/config", "/api/runs", f"/api/runs/{run_id}",
+            *(f"/api/runs/{run_id}/matches/{m['id']}" for m in data["matches"]),
+        )]
+        assert client.get("/api/config").json()["local_budget_remaining"] == 45 - 37
+
+    assert data["run"]["live"] and data["usage"]["succeeded"] == 37
+    assert data["events"][0]["payload"]["provider_remaining"] == 1000
+    assert (len(mock.headers), len(mock.calls)) == (38, 37)  # one allowance check, 37 calls
+    assert all(h["authorization"] == f"Bearer {KEY}" for h in mock.headers)
+    assert not any(KEY in page for page in pages)
+
+
+def offline(request):
+    raise httpx.ConnectError("offline", request=request)
+
+
+@pytest.mark.parametrize("key_check, status", [
+    (lambda r: httpx.Response(200, json={"data": {"free_model_daily_requests": {"remaining": 44}}}),
+     409),
+    (lambda r: httpx.Response(401, json={"error": {"code": 401, "message": "bad key"}}), 502),
+    (lambda r: httpx.Response(200, json={"data": {"usage": 0}}), 502),
+    (offline, 502),
+])
+def test_a_live_start_spends_nothing_without_a_confirmed_allowance(mock, env_file, monkeypatch,
+                                                                   key_check, status):
+    go_live(env_file)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return key_check(request)
+
+    monkeypatch.setattr(main, "new_transport", lambda live: httpx.MockTransport(handler))
+    with serve() as client:
+        response = client.post("/api/runs", json=LIVE_RUN)
+        assert response.status_code == status and response.json()["detail"]
+        assert client.get("/api/runs").json() == []
+    assert [r.method for r in requests] == ["GET"]
+
+
+def test_resuming_a_live_run_checks_what_it_may_still_spend(mock, env_file, engine):
+    run = create_run(engine, TASK, 7, LIVE_MODEL, live=True)
+    reserve(engine, ApiRequest(run_id=run.id, phase="spawn", model=LIVE_MODEL, attempt=1,
+                               live=True))
+    go_live(env_file)
+    resume = f"/api/runs/{run.id}/resume"
+    with serve() as client:  # startup marks the run interrupted
+        mock.free_left = 43
+        assert client.post(resume, json={"confirmed": True}).status_code == 409  # 44 attempts left
+        mock.free_left = 44
+        assert client.post(resume, json={"confirmed": True}).status_code == 200
+        data = wait_for(client, run.id, "completed")
+    resumed = [e for e in data["events"] if e["type"] == "run_resumed"]
+    assert [e["payload"]["provider_remaining"] for e in resumed] == [44]
+    assert (data["usage"]["attempts"], data["usage"]["succeeded"]) == (38, 37)
+
+
+def test_a_mock_run_never_gets_the_key(mock, env_file, engine):
+    run = create_run(engine, TASK, 7, MODEL)  # left "running" by a dead process
+    go_live(env_file)
+    with serve() as client:
+        assert client.post(f"/api/runs/{run.id}/resume", json={"confirmed": True}).status_code == 200
+        assert not wait_for(client, run.id, "completed")["run"]["live"]
+    assert len(mock.headers) == len(mock.calls) == 37
+    assert not any("authorization" in h for h in mock.headers)
+
+
+def test_a_live_run_cannot_resume_without_the_key(mock, engine):
+    run = create_run(engine, TASK, 7, LIVE_MODEL, live=True)
+    with serve() as client:
+        response = client.post(f"/api/runs/{run.id}/resume", json={"confirmed": True})
+        assert response.status_code == 409 and ".env" in response.json()["detail"]
+    assert mock.headers == []
+
+
+def test_a_key_in_the_shell_is_ignored(mock, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    monkeypatch.setenv("OPENROUTER_MODEL", LIVE_MODEL)
+    with serve() as client:
+        assert client.get("/api/config").json()["mode"] == "mock"
+
+
+def test_a_key_without_a_model_stops_the_backend(mock, env_file):
+    env_file.write_text(f"OPENROUTER_API_KEY={KEY}\nOPENROUTER_MODEL=\n")
+    with pytest.raises(RuntimeError, match="OPENROUTER_MODEL"):
+        with serve():
+            pass
