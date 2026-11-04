@@ -1,0 +1,163 @@
+"""FastAPI backend. The database is the source of truth; the frontend polls it."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from contextlib import asynccontextmanager
+
+import httpx
+from dotenv import dotenv_values
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from sqlmodel import Session, select
+
+from .budget import live_attempts_today, usage
+from .config import (ALLOWED_ORIGINS, ATTEMPT_CAP, COMPETITORS, DATABASE_URL, ENV_FILE, HOST,
+                     MOCK_DELAY, MOCK_MODEL, PLANNED_CALLS, PORT, RUBRIC)
+from .db import init_db, make_engine, new_session
+from .engine import build_deck, deal_cards
+from .mock import MockOpenRouter
+from .models import Agent, Attack, Defence, Evaluation, Event, Match, Run
+from .openrouter import ProviderError, free_requests_left, make_client
+from .schemas import CreateRunRequest, ResumeRequest
+from .tournament import RunRefused, Tournament, create_run, mark_interrupted, resume_run
+
+logger = logging.getLogger("arena")
+
+
+def new_transport(live: bool) -> httpx.AsyncBaseTransport:
+    """OpenRouter for live runs, the fixture mock for the rest."""
+    return httpx.AsyncHTTPTransport() if live else MockOpenRouter(delay=MOCK_DELAY).transport
+
+
+def new_client(app: FastAPI, live: bool) -> httpx.AsyncClient:
+    """Only a live client carries the key, so a mock run can never send it anywhere."""
+    return make_client(new_transport(live), app.state.api_key if live else "")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = dotenv_values(ENV_FILE, interpolate=False)
+    app.state.api_key = (settings.get("OPENROUTER_API_KEY") or "").strip()
+    app.state.model = MOCK_MODEL
+    if app.state.api_key:
+        app.state.model = (settings.get("OPENROUTER_MODEL") or "").strip()
+        if not app.state.model:
+            raise RuntimeError(f"OPENROUTER_API_KEY is set but OPENROUTER_MODEL is empty in {ENV_FILE}")
+    app.state.engine = make_engine(DATABASE_URL)
+    init_db(app.state.engine)
+    mark_interrupted(app.state.engine)
+    app.state.tasks = set()
+    yield
+    for task in app.state.tasks:
+        task.cancel()
+    await asyncio.gather(*app.state.tasks, return_exceptions=True)
+    app.state.engine.dispose()
+
+
+# FastAPI can record and export telemetry. This app reports to nobody, so every part is off.
+app = FastAPI(title="Project 25", lifespan=lifespan, telemetry={
+    "tracing": False, "metrics": False, "logs": False, "operation_spans": False,
+    "auto_configure": False,
+})
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST"],
+                   allow_headers=["content-type"])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+
+def get_session(request: Request):
+    with new_session(request.app.state.engine) as session:
+        yield session
+
+
+def local_origin(request: Request) -> None:
+    """Stop other web pages open in the browser from starting runs."""
+    origin = request.headers.get("origin")
+    if origin and origin not in ALLOWED_ORIGINS:
+        raise HTTPException(403, "requests are only accepted from the local app")
+
+
+async def check_allowance(app: FastAPI, needed: int) -> int:
+    """Ask OpenRouter how many free-model requests are left today. Too few or unknown: refuse."""
+    try:
+        async with new_client(app, live=True) as client:
+            remaining = await free_requests_left(client)
+    except ProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    if remaining < needed:
+        raise HTTPException(409, f"OpenRouter allows {remaining} more free-model requests today "
+                                 f"and this run may need {needed}. Nothing was sent.")
+    return remaining
+
+
+def _play_in_background(app: FastAPI, run_id: str, live: bool) -> None:
+    async def play():
+        async with new_client(app, live) as client:
+            await Tournament(app.state.engine, client, run_id).play()
+
+    def done(task: asyncio.Task):
+        app.state.tasks.discard(task)
+        if not task.cancelled() and task.exception():
+            logger.error("tournament %s crashed", run_id, exc_info=task.exception())
+
+    task = asyncio.create_task(play())
+    app.state.tasks.add(task)
+    task.add_done_callback(done)
+
+
+def _find_run(session: Session, run_id: str) -> Run:
+    run = session.get(Run, run_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    return run
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/config")
+def get_config(request: Request, session: Session = Depends(get_session)):
+    used_today = live_attempts_today(session)
+    return {
+        "mode": "live" if request.app.state.api_key else "mock",
+        "competitors": COMPETITORS,
+        "models": [request.app.state.model],
+        "deck_size": len(build_deck()),
+        "rubric": {name: weight for name, (weight, _) in RUBRIC.items()},
+        "planned_calls": PLANNED_CALLS,
+        "attempt_cap": ATTEMPT_CAP,
+        "live_attempts_today": used_today,
+        "local_budget_remaining": max(ATTEMPT_CAP - used_today, 0),
+    }
+
+
+@app.get("/api/preview")
+def preview_cards(seed: int | None = None):
+    """The cards a seed will deal."""
+    seed = random.randrange(1_000_000) if seed is None else seed
+    cards = deal_cards(seed, len(COMPETITORS))
+    return {"seed": seed,
+            "competitors": [{"name": n, "card": c} for n, c in zip(COMPETITORS, cards)]}
+
+
+@app.post("/api/runs", status_code=201, dependencies=[Depends(local_origin)])
+async def start_run(body: CreateRunRequest, request: Request):
+    app = request.app
+    if not body.confirmed:
+        raise HTTPException(400, "confirm the request budget before starting")
+    if body.model != app.state.model:
+        raise HTTPException(400, f"unknown model: {body.model}")
+    live = bool(app.state.api_key)
+    remaining = await check_allowance(app, ATTEMPT_CAP) if live else None
+    try:
+        run = create_run(app.state.engine, body.task, body.seed, body.model, live=live,
+                         provider_remaining=remaining)
+    except RunRefused as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _play_in_background(app, run.id, live)
+    return {"id": run.id}
