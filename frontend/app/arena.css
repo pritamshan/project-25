@@ -256,3 +256,202 @@ html[data-theme="arena"] body { background: var(--color-paper); color: var(--col
 }
 .board-of { font-family: var(--font-body); font-size: var(--text-md); font-weight: 700; color: var(--color-ink-2); }
 .board-note { font-size: var(--text-sm); color: var(--color-muted); }
+
+/* The roster: four cards, then three offset beneath, like a select screen */
+
+.roster-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+}
+.roster-title { max-width: 30ch; font-size: var(--text-section); line-height: 1.1; }
+.roster-meta { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); }
+.roster-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+
+.roster {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: var(--space-lg);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.roster > li {
+  grid-column: span 2;
+  animation: deal var(--dur-long) var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 50ms);
+}
+.roster > li:nth-child(5) { grid-column: 2 / span 2; }
+
+/* Idle float: each card bobs on its own phase; it holds still under the mouse so the tilt reads. */
+.roster-float {
+  height: 100%;
+  animation: float 3.6s ease-in-out infinite;
+  animation-delay: calc(var(--i, 0) * -0.5s);
+}
+.roster > li:hover .roster-float, .roster > li:focus-within .roster-float { animation-play-state: paused; }
+
+/* A trading card */
+
+.tcard {
+  --rx: 0deg;
+  --ry: 0deg;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border: var(--card-edge) solid var(--fighter);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  transform: perspective(var(--tilt-depth)) rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform var(--dur-short) var(--ease-out);
+}
+.tcard-art {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-sm);
+  min-height: 7.5rem;
+  padding: var(--space-md);
+  border-radius: calc(var(--radius-card) - var(--card-edge)) calc(var(--radius-card) - var(--card-edge)) 0 0;
+  background: var(--fighter);
+  color: var(--fighter-ink);
+}
+.tcard-name { font-size: var(--text-xl); line-height: 1.02; }
+.tcard-icon { align-self: start; width: 52px; height: 52px; flex-shrink: 0; }
+
+.tcard-stats { display: grid; gap: var(--space-sm); margin: 0; padding: var(--space-md); }
+.tcard-stats dt { font-size: var(--text-sm); color: var(--color-muted); }
+.tcard-stats dd { margin: 0; font-weight: 700; line-height: 1.3; }
+
+.tcard-how {
+  margin-top: auto;
+  padding: var(--space-sm) var(--space-md) var(--space-md);
+  border-top: var(--rule-hair) solid var(--color-rule);
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.tcard-how summary {
+  width: fit-content;
+  font-weight: 700;
+  color: var(--color-ink);
+  cursor: pointer;
+  transition: color var(--dur-short) var(--ease-out);
+}
+.tcard-how summary:hover { color: var(--fighter); }
+.tcard-how p { margin-top: var(--space-xs); }
+
+/* History */
+
+.history-title { font-size: var(--text-section); line-height: 1.1; }
+.history-empty { display: grid; justify-items: start; gap: var(--space-md); padding: var(--space-xl); border-radius: var(--radius-card); background: var(--color-paper-2); }
+.history { display: grid; gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.history > li { animation: slide var(--dur-long) var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 40ms); }
+.run-row {
+  display: grid;
+  gap: var(--space-xs);
+  padding: var(--space-md) var(--space-lg);
+  border: 2px solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  text-decoration: none;
+  transition: background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out);
+}
+.run-row:hover { background: var(--color-paper-3); border-color: var(--color-muted); }
+.run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-lg); font-size: var(--text-sm); color: var(--color-ink-2); }
+.run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-3xs) var(--space-sm);
+  border: var(--rule-hair) solid currentColor;
+  border-radius: var(--radius-pill);
+  font-weight: 700;
+}
+.run-status[data-status="running"] { color: var(--color-accent); }
+.run-status[data-status="completed"] { color: var(--color-success); }
+.run-status[data-status="failed"] { color: var(--color-error); }
+.run-status[data-status="interrupted"] { color: var(--color-warn); }
+.run-spinner { width: 14px; height: 14px; flex-shrink: 0; animation: spin 0.9s linear infinite; }
+.run-champion { display: inline-flex; align-items: center; gap: var(--space-xs); margin-left: auto; font-weight: 700; color: var(--fighter, var(--color-ink)); }
+.run-champion-icon { width: 20px; height: 20px; flex-shrink: 0; }
+.run-task {
+  display: -webkit-box;
+  max-width: 75ch;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* The header, on the arena pages only */
+
+.arena-bar { border-bottom: var(--rule-hair) solid var(--color-rule); background: var(--color-paper); font-family: var(--font-body); }
+.arena-bar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-lg);
+  max-width: 72rem;
+  min-height: 64px;
+  margin-inline: auto;
+  padding: var(--space-sm) var(--space-md);
+}
+.arena-wordmark { font-family: var(--font-display); font-size: var(--text-2xl); line-height: 1; color: var(--color-accent); text-decoration: none; }
+.arena-nav { display: flex; gap: var(--space-lg); }
+.arena-nav a {
+  padding-block: var(--space-2xs);
+  border-bottom: 2px solid transparent;
+  color: var(--color-ink-2);
+  font-weight: 700;
+  text-decoration: none;
+  transition: color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out);
+}
+.arena-nav a:hover { color: var(--color-ink); }
+.arena-nav a[aria-current="page"] { color: var(--color-ink); border-bottom-color: var(--color-accent); }
+.arena-chip {
+  margin-left: auto;
+  padding: var(--space-2xs) var(--space-sm);
+  border: var(--rule-hair) solid currentColor;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+}
+.arena-chip[data-state="live"] { color: var(--color-success); }
+.arena-chip[data-state="mock"] { color: var(--color-warn); }
+.arena-chip[data-state="error"] { color: var(--color-error); }
+
+/* Motion */
+
+@keyframes deal { from { opacity: 0; transform: translateY(-20px) rotate(-5deg); } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes slam { from { opacity: 0; transform: scale(1.3); } }
+@keyframes float { 50% { transform: translateY(-6px); } }
+@keyframes slide { from { opacity: 0; transform: translateX(-16px); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Layout steps */
+
+@media (max-width: 64rem) {
+  .roster { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .roster > li:nth-child(5) { grid-column: span 2; }
+  .roster > li:nth-child(7) { grid-column: 3 / span 2; }
+}
+@media (max-width: 60rem) {
+  .arena-stage { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 40rem) {
+  .roster { grid-template-columns: minmax(0, 1fr); }
+  .roster > li, .roster > li:nth-child(5), .roster > li:nth-child(7) { grid-column: auto; }
+  .arena-chip, .run-champion { margin-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roster > li, .confirm, .arena-title-line, .roster-float, .history > li, .run-spinner { animation: none; }
+  .tcard { transform: none; transition: none; }
+  .btn-start, .btn-quiet, .task-input, .task-select, .tcard-how summary, .arena-nav a, .run-row { transition: none; }
+  .btn-start:active, .btn-quiet:active { transform: none; }
+}
