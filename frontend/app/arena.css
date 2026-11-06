@@ -1,0 +1,258 @@
+/* Arena theme: home (/) and history (/runs).
+ * Idea: the seven strategies are fighters on a select screen, and your task is the stage they fight on.
+ * Ground oklch(15% 0.03 280), one volt accent oklch(90% 0.19 115), Bungee for display, Chakra Petch for body.
+ * Each fighter colour stays inside its own card; the page around them is one dark ground.
+ * Motion: title lines slam in once, cards deal in once, an idle card float (3.6s loop, held still under
+ * the mouse so the tilt reads), the running-run loader. All of it is off under prefers-reduced-motion. */
+
+/* Scoped to the home page: the tokens live on the elements marked data-theme="arena" (the page
+   and its header), so the other pages and their blue accent are untouched. */
+[data-theme="arena"] {
+  color-scheme: dark;
+
+  --color-paper: oklch(15% 0.03 280);
+  --color-paper-2: oklch(20% 0.035 280);
+  --color-paper-3: oklch(25% 0.04 280);
+  --color-ink: oklch(96% 0.01 280);
+  --color-ink-2: oklch(84% 0.02 280);
+  --color-muted: oklch(70% 0.03 280);
+  --color-rule: oklch(36% 0.045 280);
+  --color-accent: oklch(90% 0.19 115);
+  --color-accent-hover: oklch(95% 0.16 115);
+  --color-accent-deep: oklch(55% 0.13 115);
+  --color-accent-ink: oklch(19% 0.04 115);
+  --color-focus: oklch(88% 0.2 115);
+  --color-error: oklch(74% 0.17 25);
+  --color-success: oklch(82% 0.16 150);
+  --color-warn: oklch(84% 0.15 75);
+
+  /* One colour per seat, in the order the backend lists the competitors. */
+  --fighter-1: oklch(70% 0.2 35);
+  --fighter-2: oklch(72% 0.15 250);
+  --fighter-3: oklch(83% 0.16 80);
+  --fighter-4: oklch(84% 0.17 155);
+  --fighter-5: oklch(73% 0.2 350);
+  --fighter-6: oklch(84% 0.13 205);
+  --fighter-7: oklch(72% 0.17 300);
+  --fighter-ink: oklch(17% 0.03 280);
+
+  --font-display: var(--font-bungee), "Arial Black", sans-serif;
+  --font-body: var(--font-chakra), ui-sans-serif, system-ui, sans-serif;
+
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem;
+  --text-2xl: 1.728rem; --text-3xl: 2.488rem; --text-section: 2rem; --text-display: clamp(1.75rem, 7.5vw, 3.5rem);
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px;
+  --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --radius-card: 16px; --radius-control: 10px; --radius-pill: 999px; --rule-hair: 1px; --card-edge: 3px;
+  --press-depth: 5px; --tilt-depth: 900px;
+}
+
+@media (max-width: 40rem) {
+  [data-theme="arena"] { --text-section: 1.5rem; --text-3xl: 2.074rem; }
+}
+
+html, body { overflow-x: clip; }
+
+:root:has(.arena) { color-scheme: dark; }
+html[data-theme="arena"] body { background: var(--color-paper); color: var(--color-ink); }
+
+/* The page's own dark ground, behind everything, without touching the shared body styles. */
+.arena::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--color-paper);
+}
+
+.arena ::selection { background: var(--color-accent); color: var(--color-accent-ink); }
+.arena :focus-visible, .arena-bar :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+.arena {
+  display: grid;
+  gap: var(--space-2xl);
+  padding-block: var(--space-lg) var(--space-3xl);
+  font-family: var(--font-body);
+  font-size: var(--text-md);
+  line-height: 1.55;
+  color: var(--color-ink);
+  caret-color: var(--color-accent);
+  scrollbar-color: var(--color-rule) var(--color-paper);
+}
+
+.arena h1, .arena h2, .arena h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+  letter-spacing: 0;
+  overflow-wrap: break-word;
+  min-width: 0;
+  text-wrap: balance;
+}
+.arena p { margin: 0; text-wrap: pretty; }
+
+.arena-status { padding-block: var(--space-2xl); color: var(--color-ink-2); }
+.arena-status[data-state="error"] { color: var(--color-error); }
+
+/* The title */
+
+.arena-intro { display: grid; gap: var(--space-md); }
+.arena-title { font-size: var(--text-display); line-height: 1.04; }
+.arena-title-line {
+  display: block;
+  transform-origin: left center;
+  animation: slam var(--dur-long) var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 90ms);
+}
+.arena-lede { max-width: 60ch; font-size: var(--text-lg); color: var(--color-ink-2); }
+
+/* The stage: the task and the scoreboard */
+
+.arena-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 19rem);
+  gap: var(--space-xl);
+  align-items: start;
+}
+
+.task {
+  display: grid;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+}
+.task-label { font-size: var(--text-lg); font-weight: 700; }
+.task-input {
+  width: 100%;
+  min-height: 10rem;
+  padding: var(--space-md);
+  border: 2px solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font: inherit;
+  line-height: 1.5;
+  resize: vertical;
+  transition: border-color var(--dur-short) var(--ease-out);
+}
+.task-input::placeholder { color: var(--color-muted); }
+.task-input:hover { border-color: var(--color-muted); }
+.arena .task-input:focus-visible { outline-offset: -2px; }
+
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-lg);
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.task-model { display: inline-flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; }
+.task-select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 var(--space-sm);
+  border: 2px solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-short) var(--ease-out);
+}
+.task-select:hover { border-color: var(--color-muted); }
+.task-count { font-variant-numeric: tabular-nums; }
+
+.task-error { color: var(--color-error); }
+.task-error a { color: inherit; text-decoration: underline; text-underline-offset: 0.16em; }
+
+/* Buttons: the one filled primary, and the quiet one */
+
+.btn-start {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  margin-bottom: var(--press-depth);
+  padding: 0 var(--space-xl);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 var(--press-depth) 0 var(--color-accent-deep);
+  transition: transform var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out),
+    background-color var(--dur-short) var(--ease-out);
+}
+.btn-start:hover { background: var(--color-accent-hover); }
+.btn-start:active { transform: translateY(var(--press-depth)); box-shadow: 0 0 0 var(--color-accent-deep); }
+.arena .btn-start:focus-visible { outline-offset: 4px; }
+.btn-start:disabled { opacity: 0.55; cursor: not-allowed; transform: none; box-shadow: 0 var(--press-depth) 0 var(--color-accent-deep); }
+.btn-start[aria-busy="true"] { cursor: progress; }
+
+.btn-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 40px;
+  padding: 0 var(--space-md);
+  border: 2px solid var(--color-rule);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out),
+    transform var(--dur-micro) var(--ease-out);
+}
+.btn-quiet:hover { border-color: var(--color-ink-2); background: var(--color-paper-3); }
+.btn-quiet:active { transform: translateY(1px); }
+.btn-quiet:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+.btn-quiet svg { width: 18px; height: 18px; flex-shrink: 0; }
+
+/* The confirm step slides in under the task */
+
+.confirm {
+  display: grid;
+  gap: var(--space-sm);
+  padding-top: var(--space-md);
+  border-top: 2px solid var(--color-accent);
+  animation: rise var(--dur-long) var(--ease-out) backwards;
+}
+.confirm-title { font-weight: 700; }
+.confirm-note { font-size: var(--text-sm); color: var(--color-ink-2); }
+.confirm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md); }
+.confirm-actions .btn-start { margin-bottom: var(--press-depth); }
+
+/* The scoreboard */
+
+.board { display: grid; gap: var(--space-lg); }
+.tally-block { display: grid; gap: var(--space-sm); }
+.tally { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md) var(--space-lg); margin: 0; padding: 0; list-style: none; }
+.tally li { display: grid; gap: var(--space-3xs); padding-top: var(--space-sm); border-top: 2px solid var(--color-rule); }
+.tally-figure { font-family: var(--font-display); font-size: var(--text-2xl); line-height: 1; font-variant-numeric: tabular-nums; }
+.tally-label { font-size: var(--text-sm); color: var(--color-ink-2); }
+.board-budget { display: grid; margin: 0; }
+.board-budget > div { display: grid; gap: var(--space-2xs); padding-top: var(--space-md); border-top: 2px solid var(--color-rule); }
+.board dt { font-size: var(--text-sm); color: var(--color-ink-2); }
+.board dd { margin: 0; }
+.board-figure {
+  font-family: var(--font-display);
+  font-size: var(--text-3xl);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.board-of { font-family: var(--font-body); font-size: var(--text-md); font-weight: 700; color: var(--color-ink-2); }
+.board-note { font-size: var(--text-sm); color: var(--color-muted); }
