@@ -106,3 +106,124 @@ Both answers go through the same hidden test suite that neither of them saw. The
 - **Match detail:** both solutions, every attack, how each was answered, and the judge's scores for each criterion.
 - **Champion:** the final answer, plus where it came from (the judge's polish or the winner's own revision).
 - **History:** every past tournament, its status and its champion.
+
+## What's interesting under the hood
+
+**Multi-agent orchestration with a hard budget.** One tournament is 37 calls to a rate-limited free API. Unlimited retries would be easy to write and dangerous to ship, so the budget is enforced in the database, not in a variable:
+
+- every attempt is **reserved atomically** in SQLite (`BEGIN IMMEDIATE`) *before* it is sent;
+- a hard cap of **45 attempts per tournament**, retries and failures included, plus a daily cap;
+- at most 2 attempts per logical call and 8 spare attempts per run, so a broken model can't burn the allowance;
+- a pacer keeps live runs under OpenRouter's 20-requests-a-minute free limit;
+- before a live run starts, the backend asks OpenRouter how many free requests are left today. If there aren't enough, **nothing is sent**.
+
+**Crash-safe and resumable.** Every result is committed as it lands. If the server dies mid-tournament, the run is marked interrupted on restart, and **Resume** carries on from the exact step, repeating nothing that already succeeded.
+
+**Model output is untrusted input.** Every reply is validated with Pydantic: scores must be 0 to 10, every attack must be answered exactly once, the judge must check every attack it was given. Bad output gets one retry that tells the model exactly where its JSON broke. The first live run lost 7 of 10 judge calls to unescaped quotes inside JSON strings, so the parser now repairs that one fault, and only that fault, before strict validation. Prompts declare every solution to be data, never instructions.
+
+**Blind and fair by construction.** Competitor names never appear in any prompt. The judge never sees a card or a name, and which side is "A" is shuffled with a seed. Display names exist only in the UI.
+
+**Your key stays yours.** The OpenRouter key is read from the project's `.env` file only (never from the shell), is sent only to OpenRouter, and never reaches the browser: the tests check every API response for it. No key means mock mode: the whole app works against a built-in fake provider.
+
+**Tested without spending a request.** 193 pytest tests run whole tournaments end to end against an `httpx.MockTransport`: timeouts, rate limits, the daily limit, invalid JSON, crashes mid-run, resume, budget exhaustion and the key never leaking. Real network transports are blocked in the test suite, so a test *can't* reach the internet by accident.
+
+## Tech stack
+
+| Layer | Tech | Why |
+|---|---|---|
+| Backend | **Python 3.12, FastAPI, Uvicorn** | async endpoints, background tournament tasks |
+| LLM access | **raw `httpx` to OpenRouter**, no SDK | full control over timeouts, retries and error mapping |
+| Validation | **Pydantic v2** | every model reply and API request is a typed schema |
+| Storage | **SQLite via SQLModel** | 8 tables: runs, agents, matches, attacks, defences, evaluations, events, api_requests |
+| Frontend | **Next.js 16 (App Router), React 19, TypeScript** | live views that poll the API every 2 seconds |
+| Styling | **Tailwind CSS 4**, custom design tokens, Bungee + Chakra Petch | arcade select-screen look, reduced-motion aware |
+| Testing | **pytest, httpx.MockTransport** | full tournaments offline, deterministic by seed |
+| Tooling | **uv**, npm | one lockfile per side |
+
+**Skills this project exercises:** multi-agent LLM orchestration · LLM-as-a-judge evaluation · prompt design · async Python and concurrency control · REST API design · relational data modelling · transactional budgeting · fault tolerance and resumability · TypeScript/React UI · test-driven development with mocked providers · secret handling.
+
+## Run it yourself
+
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and Node 20+.
+
+```bash
+git clone <this repo> && cd 25-arena
+uv sync                                   # backend dependencies
+(cd frontend && npm install)              # frontend dependencies
+./start.sh                                # backend on :8025, frontend on :3000
+```
+
+Open **http://127.0.0.1:3000**. With no key it runs in **mock mode**: the full tournament plays out against fixture replies, free and instant.
+
+For real models, copy `.env.example` to `.env`, paste an [OpenRouter](https://openrouter.ai) key and a model id, then restart:
+
+```bash
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
+```
+
+A live tournament on a free model takes roughly half an hour, most of it waiting on the judge.
+
+Run the tests (no network, no key needed):
+
+```bash
+uv run pytest
+```
+
+## API
+
+| Method | Route | What it does |
+|---|---|---|
+| `GET` | `/api/config` | mode (mock or live), model, competitors, deck size, call count, budget left |
+| `GET` | `/api/preview?seed=` | the seven cards a seed will deal |
+| `POST` | `/api/runs` | start a tournament (checks the provider allowance first in live mode) |
+| `POST` | `/api/runs/{id}/resume` | continue an interrupted or failed run |
+| `GET` | `/api/runs` | tournament history |
+| `GET` | `/api/runs/{id}` | a run with its agents, matches, events and usage |
+| `GET` | `/api/runs/{id}/matches/{match_id}` | one match: solutions, attacks, defences, verdict |
+
+Write endpoints only accept requests from the local frontend, and the server binds to `127.0.0.1`.
+
+## Project structure
+
+```
+25-arena/
+├── backend/
+│   ├── main.py          FastAPI app: routes, startup, key handling, live preflight
+│   ├── tournament.py    the orchestrator: spawn → attack → defend → judge → advance
+│   ├── engine.py        pure rules, no I/O: deal cards, pair rounds, score, decide()
+│   ├── prompts.py       every prompt the models see
+│   ├── schemas.py       Pydantic schemas for model output and API input, JSON parsing
+│   ├── openrouter.py    the only module that talks to the provider
+│   ├── budget.py        atomic request reservation, caps, pacing
+│   ├── models.py        SQLModel tables
+│   ├── db.py            engine and sessions
+│   ├── mock.py          a fake OpenRouter for mock mode and tests
+│   └── config.py        constants: competitors, deck, rubric, limits
+├── frontend/
+│   ├── app/             Next.js routes: home, history, live arena, match, champion
+│   ├── components/      bracket, trading cards, judge panel, attack panel, usage meter
+│   └── lib/api.ts       every fetch in one place, plus the polling hook
+├── tests/               193 tests across API, budget, engine and full tournaments
+├── docs/
+│   ├── architecture.md      the full design, decisions and data model
+│   ├── reference_analysis.md   what was learned from each reference project
+│   └── showcase/            the showcase task and the baseline answer
+├── start.sh             starts both servers
+└── .env.example         OPENROUTER_API_KEY= and OPENROUTER_MODEL=
+```
+
+The full design, including the data model, the decision rules and every trade-off, is in [docs/architecture.md](docs/architecture.md).
+
+## Honest limits
+
+- On the free tier one model plays all seven competitors and the judge. The cards change *how* it works, not *what it knows*.
+- The judge is still an LLM. 25 makes it check every attack, hides identities and takes the final decision out of its hands, but it can still misjudge.
+- A live tournament takes about half an hour on free models, and it runs on localhost for now. Deployment is next.
+- The home and history screens have the new arcade design. The run, match and champion screens are functional but still being redesigned.
+
+## Credits
+
+**[arena-skill](https://github.com/Jakeschincariol/arena-skill)** by Jake Schincariol: the original mechanism and the inspiration for this project. Card, rubric and prompt-rule wording in 25 is adapted from it under the MIT licence, Copyright (c) 2026 Jake Schincariol.
+
+What I took from it, what I kept and what I deliberately did differently is in [docs/reference_analysis.md](docs/reference_analysis.md).
