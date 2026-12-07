@@ -16,7 +16,11 @@
 
 </div>
 
-<!-- MEDIA: hero GIF -->
+<p align="center">
+  <img src="docs/media/home.gif" width="900" alt="25's home page: a task box and seven AI competitors dealt as trading cards that tilt under the mouse">
+  <br>
+  <sub>Type a task, get seven AI competitors dealt as trading cards. <a href="docs/media/home-walkthrough.mp4">Watch the full walkthrough (MP4)</a></sub>
+</p>
 
 > **The 30-second version.** 25 is a full-stack multi-agent LLM system I built from scratch: a FastAPI orchestrator that runs a 37-call tournament against a rate-limited free API without ever going over budget, a blind LLM judge whose verdict is checked by deterministic Python, crash-safe resume, and a Next.js arena you can watch live. 193 tests run whole tournaments offline without spending a single request. Then I put it up against Claude Haiku on a real payment-webhook task. [Skip to the result ↓](#25-vs-a-single-answer)
 
@@ -94,12 +98,47 @@ Both answers go through the same hidden test suite that neither of them saw. The
 
 ## Screens
 
-<!-- MEDIA: screenshots go here once captured:
-| | |
+### 1. Write the task, meet the seven competitors
+
+| The task | The seven dealt strategy cards |
 |---|---|
-| ![Home: the task and the seven dealt cards](docs/media/home.png) | ![Live arena: the bracket filling in](docs/media/live.png) |
-| ![A match: attacks, defences and the judge's scores](docs/media/match.png) | ![The champion's final answer](docs/media/champion.png) |
--->
+| <img src="docs/media/home-hero.png" alt="Home page with the payment-webhook task typed in"> | <img src="docs/media/home-cards.png" alt="Seven trading cards, each a competitor with its own reasoning mode, workflow and strategy"> |
+
+### 2. Confirm before a single request is sent
+
+<p align="center">
+  <img src="docs/media/home-confirm.png" width="760" alt="The confirm step, showing how many model requests the tournament will make">
+</p>
+
+### 3. Watch the bracket fill in live
+
+<p align="center">
+  <img src="docs/media/live-arena.gif" width="900" alt="Time-lapse of the live arena: solutions written, then attacks, defences and blind judging, until the first Round 1 winners go through">
+  <br>
+  <sub>Time-lapse of a real live run on NVIDIA Nemotron (free tier): seven solutions, then attack, defence and revision, then blind judging, until the first Round 1 winners go through.</sub>
+</p>
+
+### 4. Every match is on the record
+
+**Attack, concede, fix, verify.** Each side hunts for real bugs in the other's code. Every attack is answered, and the judge checks every fix itself.
+
+<p align="center">
+  <img src="docs/media/match-attacks.png" width="900" alt="Round 1, Match 3: fatal and major attacks on each side's webhook code, each conceded, fixed and marked FIXED by the judge">
+</p>
+
+**The blind verdict.** The judge sees only "Candidate A" and "Candidate B", scores a weighted rubric, and Python makes the decision.
+
+<p align="center">
+  <img src="docs/media/match-verdict.png" width="900" alt="Blind judging: rubric scores for both candidates, fatal flaws with evidence, the judge's reasoning and the backend's decision">
+  <br>
+  <sub>Round 1, Match 3 of the same live run. Both sides found and fixed fatal bugs in each other's webhook code. The judge scored them level at 62.5 / 100, so Python's decision rules fell through to the last tie-break: the judge's preference.</sub>
+</p>
+
+### 5. Every tournament, kept
+
+<p align="center">
+  <img src="docs/media/history.png" width="760" alt="Tournament history: each run with its status, round and champion">
+</p>
 
 - **Home:** write a task and get seven competitors dealt as collectible trading cards, each with its own colour and glyph. They tilt under your mouse and float while they wait.
 - **Live arena:** the bracket fills in as matches finish, with a running history of every attack, concession and verdict.
